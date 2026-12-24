@@ -1,6 +1,6 @@
 // build.mjs fills in the two placeholders. Everything is served from the saved copy first, so the
 // app opens instantly with a weak signal; a new version downloads behind it and shows on the next open.
-const CACHE = 'freshcount-69069de17d'
+const CACHE = 'freshcount-33a7fdffec'
 const FILES = ["./","app.js","apple-touch-icon.png","catalog.js","icon-192.png","icon-512.png","icon.svg","manifest.webmanifest","order.js","pdf.js","style.css"]
 const MATCH = { cacheName: CACHE, ignoreVary: true }
 

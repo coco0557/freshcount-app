@@ -1,13 +1,28 @@
-// The order logic, kept apart from the screens so it can be tested. Mirrors OrderCompiler.java.
+// The order logic, kept apart from the screens so it can be tested. Groups like OrderCompiler.java,
+// plus one thing the server can't do yet: choosing the supplier for an item that has two.
 
-/** draft {itemName: qty} -> [{supplier, lines: [{name, qty}]}], each item under its first supplier. */
-export function groupBySupplier(draft, catalog) {
+/** The supplier an item is ordered from: the one picked for it, otherwise its first. */
+export const supplierFor = ({ name, suppliers }, picks = {}) =>
+  suppliers.includes(picks[name]) ? picks[name] : suppliers[0] ?? 'No supplier'
+
+/** Categories holding only the items that match; '' or [] means no filter. */
+export function filterCatalog(catalog, { supplier = '', category = '', words = [] }) {
+  return catalog
+    .filter((c) => !category || c.name === category)
+    .map((c) => ({ ...c, items: c.items.filter((it) =>
+      (!supplier || it.suppliers.includes(supplier)) && words.every((w) => it.name.toLowerCase().includes(w))) }))
+    .filter((c) => c.items.length)
+}
+
+/** draft {itemName: qty}, picks {itemName: supplier} -> [{supplier, lines: [{name, qty}]}] */
+export function groupBySupplier(draft, catalog, picks = {}) {
   const groups = new Map()
   for (const { items } of catalog) {
-    for (const { name, suppliers } of items) {
+    for (const item of items) {
+      const { name } = item
       const qty = draft[name] ?? 0
       if (qty <= 0) continue
-      const supplier = suppliers[0] ?? 'No supplier'
+      const supplier = supplierFor(item, picks)
       if (!groups.has(supplier)) groups.set(supplier, [])
       groups.get(supplier).push({ name, qty })
     }

@@ -1,9 +1,10 @@
 import { CATALOG } from './catalog.js'
-import { ago, countLines, groupBySupplier, lastOrdered, longDate, orderText, pdfName } from './order.js'
+import { ago, countLines, filterCatalog, groupBySupplier, lastOrdered, longDate, orderText, pdfName, supplierFor } from './order.js'
 import { orderPdf } from './pdf.js'
 
 const app = document.getElementById('app')
 const ITEMS = new Map(CATALOG.flatMap((c) => c.items.map((i) => [i.name, i])))
+const SUPPLIERS = [...new Set([...ITEMS.values()].flatMap((i) => i.suppliers))]
 const icon = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`
 const BACK = icon('M15 5l-7 7 7 7'), NEXT = icon('M9 5l7 7-7 7'), MINUS = icon('M5 12h14'), PLUS = icon('M12 5v14M5 12h14')
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
@@ -16,11 +17,25 @@ function write(key, value) {
   catch { toast("This phone couldn't save that"); return false }
 }
 let draft = read('freshcount-draft', {})      // {itemName: qty}, the order being marked
+let picks = read('freshcount-picks', {})      // {itemName: supplier}, for items that have two
 let orders = read('freshcount-orders', [])    // finished orders, newest first
-let category = 0
+let supplier = ''                             // the filters; '' shows everything
+let category = CATALOG[0].name
 let query = ''
 
-const draftGroups = () => groupBySupplier(draft, CATALOG)
+const draftGroups = () => groupBySupplier(draft, CATALOG, picks)
+// One supplier's list is short enough to show whole; the full catalogue goes a category at a time.
+function showSupplier(name) {
+  supplier = name
+  category = name ? '' : CATALOG[0].name
+}
+function clearDraft() {
+  draft = {}
+  picks = {}
+  showSupplier('')
+  write('freshcount-draft', draft)
+  write('freshcount-picks', picks)
+}
 
 function toast(message) {
   const el = document.getElementById('toast')
@@ -34,7 +49,7 @@ function toast(message) {
 const topBar = (title, extra = '', below = '') =>
   `<header><div class="bar"><a class="back" href="#/" aria-label="Home">${BACK}</a><h1>${title}</h1>${extra}</div>${below}</header>`
 
-function row(name, note) {
+function row(name, note, extra = '') {
   const qty = draft[name] ?? 0
   return `<div class="row ${qty ? 'on' : ''}" data-item="${esc(name)}">
     <div class="what"><div class="name">${esc(name)}</div><small>${esc(note)}</small></div>
@@ -42,7 +57,7 @@ function row(name, note) {
       <button class="minus" data-step="-1" aria-label="One less ${esc(name)}" ${qty ? '' : 'disabled'}>${MINUS}</button>
       <output>${qty}</output>
       <button class="plus" data-step="1" aria-label="One more ${esc(name)}">${PLUS}</button>
-    </div></div>`
+    </div>${extra}</div>`
 }
 
 // ---------- Screens ----------
@@ -71,31 +86,47 @@ function home() {
 function restock() {
   app.innerHTML = topBar('Mark what you need', '', `
     <div class="search"><input id="q" type="text" inputmode="search" enterkeyhint="search" placeholder="Search all items" aria-label="Search all items" autocomplete="off" autocorrect="off" spellcheck="false" value="${esc(query)}"><button data-do="clear-search" aria-label="Clear search" hidden>×</button></div>
+    <nav class="tabs suppliers" aria-label="Suppliers"></nav>
     <nav class="tabs" aria-label="Categories"></nav>`) +
     `<main id="list"></main><footer><div><p id="total"></p><a class="btn" id="go" href="#/review">Review order</a></div></footer>`
   drawList()
   drawTotal()
 }
 
-function drawTabs() {
-  document.querySelector('.tabs').innerHTML = CATALOG.map((c, i) => {
-    const marked = c.items.filter((it) => draft[it.name]).length
-    return `<button class="tab" data-tab="${i}" aria-pressed="${!query && i === category}">${esc(c.name)}${marked ? `<i>${marked}</i>` : ''}</button>`
-  }).join('')
+function drawFilters() {
+  const tab = (kind, value, label, on, marked) =>
+    `<button class="tab" data-${kind}="${esc(value)}" aria-pressed="${on}">${esc(label)}${marked ? `<i>${marked}</i>` : ''}</button>`
+  const marked = Object.fromEntries(draftGroups().map((g) => [g.supplier, g.lines.length]))
+  const [suppliers, categories] = document.querySelectorAll('.tabs')
+  const x = [suppliers.scrollLeft, categories.scrollLeft]
+  suppliers.innerHTML = ['', ...SUPPLIERS].map((s) => tab('supplier', s, s || 'All suppliers', s === supplier, marked[s])).join('')
+  categories.innerHTML = (supplier ? tab('category', '', 'All', !query && !category) : '') +
+    filterCatalog(CATALOG, { supplier }).map((c) =>
+      tab('category', c.name, c.name, !query && c.name === category, c.items.filter((it) => draft[it.name]).length)).join('')
+  suppliers.scrollLeft = x[0]
+  categories.scrollLeft = x[1]
+}
+
+/** Slides a row of tabs so the chosen one is in the middle. */
+function centre(row) {
+  const nav = document.querySelector(row), on = nav.querySelector('[aria-pressed=true]')
+  nav.scrollLeft += on.getBoundingClientRect().left - (nav.clientWidth - on.offsetWidth) / 2 - nav.getBoundingClientRect().left
+}
+
+function note(it) {
+  const last = lastOrdered(orders)[it.name]
+  const from = draft[it.name] && it.suppliers.length > 1 ? `From ${supplierFor(it, picks)}` : it.suppliers.join(' or ')
+  return from + (last ? ` · ordered ${ago(last)}` : '')
 }
 
 function drawList() {
-  drawTabs()
+  drawFilters()
   document.querySelector('[data-do=clear-search]').hidden = !query
-  const last = lastOrdered(orders)
-  const note = (it) => it.suppliers.join(' or ') + (last[it.name] ? ` · ordered ${ago(last[it.name])}` : '')
   const words = query.toLowerCase().split(/\s+/).filter(Boolean)
-  const shown = words.length
-    ? CATALOG.map((c) => ({ ...c, items: c.items.filter((it) => words.every((w) => it.name.toLowerCase().includes(w))) })).filter((c) => c.items.length)
-    : [CATALOG[category]]
+  const shown = filterCatalog(CATALOG, { supplier, category: words.length ? '' : category, words })
   document.getElementById('list').innerHTML = shown.length
     ? shown.map((c) => `<h2>${esc(c.name)}</h2><div class="rows">${c.items.map((it) => row(it.name, note(it))).join('')}</div>`).join('')
-    : `<p class="empty">Nothing matches “${esc(query)}”.</p>`
+    : `<p class="empty">Nothing matches “${esc(query)}”${supplier ? ` from ${esc(supplier)}` : ''}.</p>${supplier ? '<button class="btn ghost" data-do="show-all">Show all suppliers</button>' : ''}`
 }
 
 function drawTotal() {
@@ -104,9 +135,16 @@ function drawTotal() {
   const total = document.getElementById('total')
   if (total) total.innerHTML = lines ? `${many(lines, 'item')}<small>${many(groups.length, 'supplier')}</small>` : 'Nothing marked yet'
   const go = document.getElementById('go')
-  if (go) go.style.visibility = lines ? '' : 'hidden'
+  if (go) go.hidden = !lines
   const finish = document.querySelector('[data-do=finish]')
   if (finish) finish.disabled = !lines
+}
+
+function moveButton(name) {
+  const it = ITEMS.get(name)
+  if (it.suppliers.length < 2) return ''
+  const other = it.suppliers[(it.suppliers.indexOf(supplierFor(it, picks)) + 1) % it.suppliers.length]
+  return `<button class="move" data-do="move">Move to ${esc(other)}</button>`
 }
 
 function review() {
@@ -114,7 +152,7 @@ function review() {
   if (!groups.length) return location.replace('#/restock')
   app.innerHTML = topBar('Check the order', '<button class="quiet" data-do="clear">Clear</button>') + `<main>
     ${groups.map((g) => `<h2>${esc(g.supplier)} <span>${many(g.lines.length, 'item')}</span></h2>
-      <div class="rows">${g.lines.map((l) => row(l.name, ITEMS.get(l.name).suppliers.slice(1).map((s) => `or ${s}`).join(' '))).join('')}</div>`).join('')}
+      <div class="rows">${g.lines.map((l) => row(l.name, '', moveButton(l.name))).join('')}</div>`).join('')}
   </main><footer><div><a class="btn ghost" href="#/restock">Add more</a><button class="btn grow" data-do="finish">Finish order</button></div></footer>`
 }
 
@@ -141,15 +179,18 @@ function step(button) {
   const el = button.closest('[data-item]')
   const name = el.dataset.item
   const qty = Math.max(0, (draft[name] ?? 0) + Number(button.dataset.step))
-  if (qty) draft[name] = qty; else delete draft[name]
+  // Marked while looking at one supplier's list, so that's who it should come from.
+  if (qty && !draft[name] && ITEMS.get(name).suppliers.includes(supplier)) picks[name] = supplier
+  if (qty) draft[name] = qty
+  else { delete draft[name]; delete picks[name] }
   write('freshcount-draft', draft)
+  write('freshcount-picks', picks)
   el.classList.toggle('on', qty > 0)
   el.querySelector('output').textContent = qty
   el.querySelector('.minus').disabled = !qty
   if (document.querySelector('.tabs')) {
-    const nav = document.querySelector('.tabs'), x = nav.scrollLeft
-    drawTabs()
-    nav.scrollLeft = x
+    el.querySelector('small').textContent = note(ITEMS.get(name))
+    drawFilters()
   }
   drawTotal()
 }
@@ -158,8 +199,7 @@ function finish() {
   const order = { at: Date.now(), groups: draftGroups() }
   if (!order.groups.length || !write('freshcount-orders', [order, ...orders])) return
   orders = [order, ...orders]
-  draft = {}
-  write('freshcount-draft', draft)
+  clearDraft()
   location.replace(`#/order/${order.at}`)
   toast('Order saved. Now send it.')
 }
@@ -179,11 +219,18 @@ const actions = {
   finish,
   clear() {
     if (!confirm('Clear everything marked on this order?')) return
-    draft = {}
-    write('freshcount-draft', draft)
+    clearDraft()
     location.hash = '#/'
   },
   'clear-search'() { query = ''; document.getElementById('q').value = ''; drawList() },
+  'show-all'() { showSupplier(''); restock(); scrollTo(0, 0) },
+  move(button) {
+    const { name, suppliers } = ITEMS.get(button.closest('[data-item]').dataset.item)
+    picks[name] = suppliers[(suppliers.indexOf(supplierFor(ITEMS.get(name), picks)) + 1) % suppliers.length]
+    write('freshcount-picks', picks)
+    review()
+    toast(`${name}: now from ${picks[name]}`)
+  },
   delete() {
     if (!confirm('Delete this order from this phone?')) return
     const left = orders.filter((o) => o !== currentOrder())
@@ -213,17 +260,26 @@ app.addEventListener('click', (e) => {
   const button = e.target.closest('button')
   if (!button) return
   if (button.dataset.step) step(button)
-  else if (button.dataset.tab) {
-    category = Number(button.dataset.tab)
-    query = document.getElementById('q').value = ''
-    const x = document.querySelector('.tabs').scrollLeft
+  else if (button.dataset.supplier !== undefined) {
+    showSupplier(button.dataset.supplier)
+    document.querySelector('.tabs:not(.suppliers)').scrollLeft = 0
     drawList()
-    document.querySelector('.tabs').scrollLeft = x
-    document.querySelector('.tab[aria-pressed=true]').scrollIntoView({ inline: 'center', block: 'nearest' })
+    centre('.suppliers')
     scrollTo(0, 0)
-  } else if (button.dataset.do) actions[button.dataset.do]()
+  } else if (button.dataset.category !== undefined) {
+    category = button.dataset.category
+    query = document.getElementById('q').value = ''
+    drawList()
+    centre('.tabs:not(.suppliers)')
+    scrollTo(0, 0)
+  } else if (button.dataset.do) actions[button.dataset.do](button)
 })
-app.addEventListener('input', (e) => { if (e.target.id === 'q') { query = e.target.value.trim(); drawList(); scrollTo(0, 0) } })
+app.addEventListener('input', (e) => {
+  if (e.target.id !== 'q') return
+  query = e.target.value.trim()
+  drawList()
+  scrollTo(0, 0)
+})
 app.addEventListener('keydown', (e) => { if (e.target.id === 'q' && e.key === 'Enter') e.target.blur() })
 addEventListener('hashchange', show)
 addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installPrompt = e; if (!location.hash || location.hash === '#/') show() })
