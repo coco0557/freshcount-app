@@ -7,6 +7,7 @@ const ITEMS = new Map(CATALOG.flatMap((c) => c.items.map((i) => [i.name, i])))
 const SUPPLIERS = [...new Set([...ITEMS.values()].flatMap((i) => i.suppliers))]
 const icon = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`
 const BACK = icon('M15 5l-7 7 7 7'), NEXT = icon('M9 5l7 7-7 7'), MINUS = icon('M5 12h14'), PLUS = icon('M12 5v14M5 12h14')
+const MENU = icon('M4 6h16M4 12h16M4 18h16'), CLOSE = icon('M6 6l12 12M18 6L6 18')
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
 const many = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
 
@@ -84,11 +85,11 @@ function home() {
 }
 
 function restock() {
-  app.innerHTML = topBar('Mark what you need', '', `
+  app.innerHTML = topBar('', `<button class="menu" data-do="open-categories" aria-haspopup="dialog" aria-label="Categories">${MENU}<span>Categories</span></button>`, `
     <div class="search"><input id="q" type="text" inputmode="search" enterkeyhint="search" placeholder="Search all items" aria-label="Search all items" autocomplete="off" autocorrect="off" spellcheck="false" value="${esc(query)}"><button data-do="clear-search" aria-label="Clear search" hidden>×</button></div>
-    <nav class="tabs suppliers" aria-label="Suppliers"></nav>
-    <nav class="tabs" aria-label="Categories"></nav>`) +
-    `<main id="list"></main><footer><div><p id="total"></p><a class="btn" id="go" href="#/review">Review order</a></div></footer>`
+    <nav class="tabs suppliers" aria-label="Suppliers"></nav>`) +
+    `<main id="list"></main><footer><div><p id="total"></p><a class="btn" id="go" href="#/review">Review order</a></div></footer>
+    <dialog id="categories" tabindex="-1" autofocus aria-labelledby="categories-title"></dialog>`
   drawList()
   drawTotal()
 }
@@ -97,19 +98,36 @@ function drawFilters() {
   const tab = (kind, value, label, on, marked) =>
     `<button class="tab" data-${kind}="${esc(value)}" aria-pressed="${on}">${esc(label)}${marked ? `<i>${marked}</i>` : ''}</button>`
   const marked = Object.fromEntries(draftGroups().map((g) => [g.supplier, g.lines.length]))
-  const [suppliers, categories] = document.querySelectorAll('.tabs')
-  const x = [suppliers.scrollLeft, categories.scrollLeft]
+  const suppliers = document.querySelector('.suppliers'), x = suppliers.scrollLeft
   suppliers.innerHTML = ['', ...SUPPLIERS].map((s) => tab('supplier', s, s || 'All suppliers', s === supplier, marked[s])).join('')
-  categories.innerHTML = (supplier ? tab('category', '', 'All', !query && !category) : '') +
-    filterCatalog(CATALOG, { supplier }).map((c) =>
-      tab('category', c.name, c.name, !query && c.name === category, c.items.filter((it) => draft[it.name]).length)).join('')
-  suppliers.scrollLeft = x[0]
-  categories.scrollLeft = x[1]
+  suppliers.scrollLeft = x
+  document.querySelector('header h1').textContent = query ? 'Search results' : category || 'All categories'
 }
 
-/** Slides a row of tabs so the chosen one is in the middle. */
-function centre(row) {
-  const nav = document.querySelector(row), on = nav.querySelector('[aria-pressed=true]')
+/** The sidebar: the chosen supplier's categories, with how many items each has and how many are marked. */
+function drawCategories() {
+  const list = filterCatalog(CATALOG, { supplier })
+  const line = (value, label, items) => {
+    const marked = items.filter((it) => draft[it.name]).length
+    const on = value === (query ? '' : category)
+    return `<button data-category="${esc(value)}" ${on ? 'aria-current="true"' : ''}><span>${esc(label)}<small>${many(items.length, 'item')}</small></span>${marked ? `<i>${marked} marked</i>` : ''}</button>`
+  }
+  document.getElementById('categories').innerHTML = `<div class="side-top"><h2 id="categories-title">Categories${supplier ? `<small>${esc(supplier)}</small>` : ''}</h2>
+      <button data-do="close-categories" aria-label="Close categories">${CLOSE}</button></div>
+    <div class="side-list">${line('', 'All categories', list.flatMap((c) => c.items))}${list.map((c) => line(c.name, c.name, c.items)).join('')}</div>`
+}
+
+/** At the end of a category, one tap goes on to the next, so he can walk the kitchen in order. */
+function nextButton() {
+  if (query || !category) return ''
+  const names = filterCatalog(CATALOG, { supplier }).map((c) => c.name)
+  const next = names[names.indexOf(category) + 1]
+  return next ? `<button class="btn ghost next" data-category="${esc(next)}"><span><small>Next category</small>${esc(next)}</span>${NEXT}</button>` : ''
+}
+
+/** Slides the suppliers so the chosen one is in the middle. */
+function centreSupplier() {
+  const nav = document.querySelector('.suppliers'), on = nav.querySelector('[aria-pressed=true]')
   nav.scrollLeft += on.getBoundingClientRect().left - (nav.clientWidth - on.offsetWidth) / 2 - nav.getBoundingClientRect().left
 }
 
@@ -125,7 +143,7 @@ function drawList() {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean)
   const shown = filterCatalog(CATALOG, { supplier, category: words.length ? '' : category, words })
   document.getElementById('list').innerHTML = shown.length
-    ? shown.map((c) => `<h2>${esc(c.name)}</h2><div class="rows">${c.items.map((it) => row(it.name, note(it))).join('')}</div>`).join('')
+    ? shown.map((c) => `${!query && category ? '' : `<h2>${esc(c.name)}</h2>`}<div class="rows">${c.items.map((it) => row(it.name, note(it))).join('')}</div>`).join('') + nextButton()
     : `<p class="empty">Nothing matches “${esc(query)}”${supplier ? ` from ${esc(supplier)}` : ''}.</p>${supplier ? '<button class="btn ghost" data-do="show-all">Show all suppliers</button>' : ''}`
 }
 
@@ -188,7 +206,7 @@ function step(button) {
   el.classList.toggle('on', qty > 0)
   el.querySelector('output').textContent = qty
   el.querySelector('.minus').disabled = !qty
-  if (document.querySelector('.tabs')) {
+  if (document.querySelector('.suppliers')) {
     el.querySelector('small').textContent = note(ITEMS.get(name))
     drawFilters()
   }
@@ -223,6 +241,13 @@ const actions = {
     location.hash = '#/'
   },
   'clear-search'() { query = ''; document.getElementById('q').value = ''; drawList() },
+  'open-categories'() {
+    drawCategories()
+    const dialog = document.getElementById('categories')
+    dialog.showModal()
+    dialog.querySelector('[aria-current]')?.scrollIntoView({ block: 'center' })
+  },
+  'close-categories'() { document.getElementById('categories').close() },
   'show-all'() { showSupplier(''); restock(); scrollTo(0, 0) },
   move(button) {
     const { name, suppliers } = ITEMS.get(button.closest('[data-item]').dataset.item)
@@ -257,20 +282,20 @@ const actions = {
 const currentOrder = () => orders.find((o) => o.at === Number(location.hash.split('/')[2]))
 
 app.addEventListener('click', (e) => {
+  if (e.target.id === 'categories') return e.target.close()   // tapped outside the sidebar
   const button = e.target.closest('button')
   if (!button) return
   if (button.dataset.step) step(button)
   else if (button.dataset.supplier !== undefined) {
     showSupplier(button.dataset.supplier)
-    document.querySelector('.tabs:not(.suppliers)').scrollLeft = 0
     drawList()
-    centre('.suppliers')
+    centreSupplier()
     scrollTo(0, 0)
   } else if (button.dataset.category !== undefined) {
     category = button.dataset.category
     query = document.getElementById('q').value = ''
+    document.getElementById('categories').close()
     drawList()
-    centre('.tabs:not(.suppliers)')
     scrollTo(0, 0)
   } else if (button.dataset.do) actions[button.dataset.do](button)
 })
